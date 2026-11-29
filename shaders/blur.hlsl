@@ -7,7 +7,7 @@ SamplerState NativeSampler:register(s10);
 cbuffer Global:register(b1){float4 G[161];};
 cbuffer Camera:register(b2){float4 C[43];};
 cbuffer Previous:register(b5){float4 P[9];};
-cbuffer Settings:register(b13){float Strength,Limit,Protection,Debug;float NativeScale,HasObject,Mode,ObjectGain;float ViewMode,YSign,TranslationGain,Unused;};
+cbuffer Settings:register(b13){float Strength,Limit,Protection,Debug;float NativeScale,HasObject,Mode,ObjectGain;float ViewMode,YSign,TranslationGain,Unused;float Edge,DepthMode,Unused2,Unused3;};
 float2 cameraAt(float2 uv,float d){
  float4 clip=float4(uv*float2(2,-2)+float2(-1,1),d,1);
  float denom=dot(clip,C[42]);
@@ -23,8 +23,9 @@ float2 cameraAt(float2 uv,float d){
  return motion;
 }
 float4 visualize(float2 v,float a){return float4(saturate(.5+v*16),saturate(length(v)*16),a);}
+float depthAt(float2 uv){float4 raw=Depth.SampleLevel(NativeSampler,float2(uv.x*G[160].x,uv.y),0);return DepthMode>.5?raw.y:raw.x;}
 float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
- float d=Depth.SampleLevel(NativeSampler,float2(uv.x*G[160].x,uv.y),0).y;
+ float d=depthAt(uv);
  float alpha=saturate((d-.0001)*1111.111084);
  float4 center=Scene.SampleLevel(NativeSampler,uv,0);
  uint w,h;Scene.GetDimensions(w,h);float2 size=float2(w,h);
@@ -42,6 +43,7 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
  if(ViewMode>1.5&&ViewMode<2.5)return visualize(obj,alpha);
  if(ViewMode>2.5&&ViewMode<3.5)return visualize(motion,alpha);
  if(ViewMode>3.5&&ViewMode<4.5)return float4(center.aaa,alpha);
+ if(ViewMode>5.5)return float4(saturate(log2(1+max(0,d)*1024)/10).xxx,alpha);
  if(ViewMode>4.5)return float4(HasObject>.5?float3(0,1,0):float3(1,0,0),alpha);
  if(NativeScale>.5)motion*=P[8].y;
  float2 delta=motion*Strength*(1-Protection*(actor?1:0));
@@ -55,6 +57,7 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
   if(any(q<0)||any(q>1))continue;
   float4 tap=Scene.SampleLevel(NativeSampler,q,0);
   float weight=lerp(1,saturate(1-tap.a),Protection);
+  if(Edge>0){float boundary=abs(tap.a-center.a);float dz=abs(depthAt(q)-d)/max(.0001,max(abs(depthAt(q)),abs(d)));float reject=max(smoothstep(.15,.8,boundary),smoothstep(.08,.5,dz));weight*=lerp(1,max(.025,(1-reject)*(1-reject)),Edge);}
   sum+=tap.rgb*weight;weightSum+=weight;
  }
  return float4(sum/weightSum,alpha);

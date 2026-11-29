@@ -15,3 +15,6 @@ Replaces exact PS 00D4397A (1748 bytes), recorded in AA-off and TAA-on phases. P
 
 ## v0.3 hybrid experiment
 Same native camera shader replacement. Captures the RG16F t5 SRV at the known temporal consumer on the immediate context; only uses it if observed earlier in the same present interval, same device and dimensions. No history output modification. Alpha-region mode chooses native total displacement (including zeros) for alpha>0.5; nonzero mode tests the alternative. Camera-only mode retains v0.2 with translation boost 100%. Translation boost extrapolates the difference from depth-zero reprojection, an unverified depth convention, not a corrected camera matrix. Native vectors assumed total UV displacement after 0.5 scaling; sign/coverage unverified. TAA off or later consumer order may leave native motion unavailable; fallback camera only. No sharpening changes. Build/runtime unverified.
+
+## v0.4
+Corrected DXBC destination-mask swizzle: t1.yzxw written to r0.z selects source x, not y. Red depth default; green comparison retained. Private RG16F snapshot at temporal consumer prevents later resource reuse from changing sampled motion. Optional alpha/depth boundary rejection (50% default). Depth debug. Native geometry semantics and TAA-off capture remain unverified. Build/runtime unverified.
