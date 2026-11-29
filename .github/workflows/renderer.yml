@@ -16,7 +16,7 @@ jobs:
         run: |
           git clone --depth 1 --branch v6.8.0 --recurse-submodules --shallow-submodules https://github.com/crosire/reshade.git "$env:RUNNER_TEMP/reshade"
           if ($LASTEXITCODE) { throw 'ReShade clone failed' }
-      - name: Compile probe
+      - name: Compile renderer
         shell: pwsh
         run: |
           $sdk = "$env:RUNNER_TEMP/reshade"

@@ -1,8 +1,6 @@
 name: Build Wildlands Shader Probe
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 jobs:
   build:
     runs-on: windows-2022

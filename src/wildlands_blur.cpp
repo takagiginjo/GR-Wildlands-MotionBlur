@@ -1,5 +1,3 @@
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -26,7 +24,7 @@ std::unordered_set<uint64_t> targets;
 bool enabled=false,debug=false,sky=true;
 int intensity=100,limit=300,rejection=0;
 unsigned matches=0,passes=0,skips=0;
-FILE* logf=nullptr;
+FILE* g_log=nullptr;
 ComPtr<ID3D11Device> owner;
 ComPtr<ID3D11ComputeShader> cs;
 ComPtr<ID3D11Buffer> settings,mat;
@@ -40,7 +38,7 @@ uint32_t crc(const void* p,size_t n){uint32_t c=~0u;auto b=static_cast<const uns
 void init(device* d,pipeline_layout,uint32_t n,const pipeline_subobject* objects,pipeline p){
  if(internal||d->get_api()!=device_api::d3d11)return;
  for(uint32_t i=0;i<n;i++)if(objects[i].type==pipeline_subobject_type::pixel_shader&&objects[i].count&&objects[i].data){
- auto s=static_cast<const shader_desc*>(objects[i].data);if(s->code&&s->code_size==4164&&crc(s->code,s->code_size)==0xB7909055){std::scoped_lock l(mu);targets.insert(p.handle);if(logf){fprintf(logf,"Temporal shader detected\n");fflush(logf);}}}
+ auto s=static_cast<const shader_desc*>(objects[i].data);if(s->code&&s->code_size==4164&&crc(s->code,s->code_size)==0xB7909055){std::scoped_lock l(mu);targets.insert(p.handle);if(g_log){fprintf(g_log,"Temporal shader detected\n");fflush(g_log);}}}
 }
 void destroy(device*,pipeline p){if(internal)return;std::scoped_lock l(mu);targets.erase(p.handle);}
 bool ensure(ID3D11Device* d,UINT w,UINT h){
@@ -62,7 +60,7 @@ template<class T> bool draw(command_list* cmd,T issue){
  ComPtr<ID3D11PixelShader> ps;ctx->PSGetShader(ps.GetAddressOf(),nullptr,nullptr);
  std::scoped_lock l(mu);if(!ps||!targets.count(reinterpret_cast<uintptr_t>(ps.Get())))return false;
  ++matches;if(!enabled)return false;
- auto skip=[&](const char* why){if(++skips<=8&&logf){fprintf(logf,"skip: %s\n",why);fflush(logf);}return false;};
+ auto skip=[&](const char* why){if(++skips<=8&&g_log){fprintf(g_log,"skip: %s\n",why);fflush(g_log);}return false;};
  ComPtr<ID3D11RenderTargetView> rt[8];ComPtr<ID3D11DepthStencilView> ds;
  ID3D11RenderTargetView* views[8]{};ctx->OMGetRenderTargets(8,views,ds.GetAddressOf());for(int i=0;i<8;i++)rt[i].Attach(views[i]);
  if(!rt[0]||!rt[1])return skip("missing MRT");
@@ -104,7 +102,7 @@ template<class T> bool draw(command_list* cmd,T issue){
  ctx->CopyResource(tex.Get(),result.Get());
  UINT n=8;while(n&&!views[n-1])--n;ctx->OMSetRenderTargets(n,views,ds.Get());
  internal=false;
- if(++passes==1&&logf){fprintf(logf,"First blur %ux%u, matrix=%d, RT0 only\n",td.Width,td.Height,matrix);fflush(logf);}
+ if(++passes==1&&g_log){fprintf(g_log,"First blur %ux%u, matrix=%d, RT0 only\n",td.Width,td.Height,matrix);fflush(g_log);}
  return true;
 }
 bool direct(command_list* c,uint32_t v,uint32_t n,uint32_t f,uint32_t i){if(v==~0u)return false;return draw(c,[&](ID3D11DeviceContext* x){x->DrawInstanced(v,n,f,i);});}
@@ -115,11 +113,11 @@ void device_destroy(device* d){if(internal)return;std::scoped_lock l(mu);if(owne
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_module){
  wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);auto name=wcsrchr(exe,L'\\');if(_wcsicmp(name?name+1:exe,L"GRW.exe"))return false;
  if(!reshade::register_addon(addon,reshade_module))return false;
- logf=fopen("WildlandsVectorMotionBlur.log","w");if(logf){fprintf(logf,"Wildlands v0.1 loaded\n");fflush(logf);}
+ g_log=fopen("WildlandsVectorMotionBlur.log","w");if(g_log){fprintf(g_log,"Wildlands v0.1 loaded\n");fflush(g_log);}
  reshade::register_event<E::init_pipeline>(init);reshade::register_event<E::destroy_pipeline>(destroy);reshade::register_event<E::destroy_device>(device_destroy);reshade::register_event<E::draw>(direct);reshade::register_event<E::draw_indexed>(indexed);reshade::register_overlay("Vector Motion Blur",overlay);return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
  reshade::unregister_overlay("Vector Motion Blur",overlay);reshade::unregister_event<E::draw>(direct);reshade::unregister_event<E::draw_indexed>(indexed);reshade::unregister_event<E::init_pipeline>(init);reshade::unregister_event<E::destroy_pipeline>(destroy);reshade::unregister_event<E::destroy_device>(device_destroy);
- {std::scoped_lock l(mu);internal=true;reset();internal=false;if(logf){fprintf(logf,"matches=%u passes=%u skips=%u\n",matches,passes,skips);fclose(logf);logf=nullptr;}}
+ {std::scoped_lock l(mu);internal=true;reset();internal=false;if(g_log){fprintf(g_log,"matches=%u passes=%u skips=%u\n",matches,passes,skips);fclose(g_log);g_log=nullptr;}}
  reshade::unregister_addon(addon,reshade_module);
 }
