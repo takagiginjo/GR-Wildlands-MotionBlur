@@ -19,7 +19,7 @@ namespace {
 using namespace reshade::api;
 using Event = reshade::addon_event;
 namespace fs = std::filesystem;
-std::mutex mutex;
+std::recursive_mutex mutex;
 fs::path output;
 std::unordered_set<std::string> dumped;
 std::unordered_map<uint64_t, std::vector<std::string>> pipelines;
@@ -132,6 +132,53 @@ void BindPipeline(command_list* cmd, pipeline_stage stages, pipeline pso) {
 
 // Read native bindings at draw time: actual input/output relationships, not
 // merely descriptor changes. Bounded unique signatures, no GPU readback.
+
+// Read the candidate directly at the temporal consumer, without replaying a draw.
+using Microsoft::WRL::ComPtr;
+struct Sample {ComPtr<ID3D11Texture2D> staging;ComPtr<ID3D11Query> query;std::string tag;unsigned tick;};
+std::vector<Sample> pending;
+std::unordered_set<std::string> sampled;
+unsigned tick=0,armed=0,serial=0;
+void CaptureCandidate(ID3D11DeviceContext* ctx){
+ if(ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE||tick-armed<60||pending.size()>=4)return;
+ ComPtr<ID3D11PixelShader> ps;ctx->PSGetShader(ps.GetAddressOf(),nullptr,nullptr);
+ auto it=pipelines.find(reinterpret_cast<uintptr_t>(ps.Get()));
+ if(it==pipelines.end())return;
+ bool match=false;for(auto& k:it->second)if(k=="ps_B7909055_4164")match=true;
+ if(!match||sampled.count(phase))return;
+ ComPtr<ID3D11ShaderResourceView> view;ctx->PSGetShaderResources(5,1,view.GetAddressOf());if(!view)return;
+ D3D11_SHADER_RESOURCE_VIEW_DESC vd{};view->GetDesc(&vd);
+ if(vd.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D||vd.Format!=DXGI_FORMAT_R16G16_FLOAT||vd.Texture2D.MostDetailedMip!=0)return;
+ ComPtr<ID3D11Resource> res;view->GetResource(res.GetAddressOf());ComPtr<ID3D11Texture2D> src;
+ if(!res||FAILED(res.As(&src)))return;
+ D3D11_TEXTURE2D_DESC td{};src->GetDesc(&td);
+ if(td.Format!=DXGI_FORMAT_R16G16_FLOAT||td.SampleDesc.Count!=1||td.ArraySize!=1||td.MipLevels!=1||td.Width<640)return;
+ ComPtr<ID3D11Device> dev;ctx->GetDevice(dev.GetAddressOf());
+ Sample s;s.tag=std::string(phase)+"_"+std::to_string(++serial);s.tick=tick;
+ td.Usage=D3D11_USAGE_STAGING;td.BindFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;td.MiscFlags=0;
+ D3D11_QUERY_DESC q{};q.Query=D3D11_QUERY_EVENT;
+ if(FAILED(dev->CreateTexture2D(&td,nullptr,s.staging.GetAddressOf()))||FAILED(dev->CreateQuery(&q,s.query.GetAddressOf())))return;
+ ctx->CopyResource(s.staging.Get(),src.Get());ctx->End(s.query.Get());
+ sampled.insert(phase);pending.push_back(std::move(s));
+}
+void Present(command_queue*,swapchain* sw,const rect*,const rect*,uint32_t,const rect*){
+ if(!sw||sw->get_device()->get_api()!=device_api::d3d11)return;
+ std::scoped_lock lock(mutex);++tick;
+ for(auto it=pending.begin();it!=pending.end();){
+ auto& s=*it;ComPtr<ID3D11Device> dev;s.staging->GetDevice(dev.GetAddressOf());ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(ctx.GetAddressOf());
+ BOOL ready=FALSE;HRESULT hr=ctx->GetData(s.query.Get(),&ready,sizeof(ready),D3D11_ASYNC_GETDATA_DONOTFLUSH);
+ if(hr!=S_OK||!ready){if(FAILED(hr)||tick-s.tick>600)it=pending.erase(it);else ++it;continue;}
+ D3D11_TEXTURE2D_DESC td{};s.staging->GetDesc(&td);D3D11_MAPPED_SUBRESOURCE m{};
+ if(SUCCEEDED(ctx->Map(s.staging.Get(),0,D3D11_MAP_READ,0,&m))){
+ std::ofstream f(output/(s.tag+".rg16f"),std::ios::binary);
+ for(UINT y=0;y<td.Height;++y)f.write(reinterpret_cast<const char*>(m.pData)+size_t(y)*m.RowPitch,size_t(td.Width)*4);
+ ctx->Unmap(s.staging.Get(),0);
+ std::ofstream meta(output/(s.tag+".txt"));meta<<td.Width<<" "<<td.Height<<" RG16F t5 before ps_B7909055_4164\n";
+ }
+ it=pending.erase(it);
+ }
+}
+
 void Snapshot(command_list* cmd,bool compute){
     if(cmd->get_device()->get_api()!=device_api::d3d11)return;
     std::scoped_lock lock(mutex);
@@ -139,6 +186,7 @@ void Snapshot(command_list* cmd,bool compute){
     auto id=cmd->get_native();
     auto* ctx=reinterpret_cast<ID3D11DeviceContext*>(id);
     if(!ctx)return;
+    if(!compute)CaptureCandidate(ctx);
     const std::string key=compute?current_cs[id]:current_ps[id];
     if(key.empty())return;
     ID3D11ShaderResourceView* srvs[128]{};
@@ -178,9 +226,10 @@ void Save() {
 void Overlay(effect_runtime*) {
     std::scoped_lock lock(mutex);
     ImGui::Text("DX11 shaders dumped: %zu",dumped.size());
+    ImGui::Text("RG16F captures scheduled: %u | pending: %zu",serial,pending.size());
     ImGui::Text("Active capture: %s",capture?phase:"none");
     ImGui::TextUnformatted("Choose a phase, close the overlay, then play for 10-20 seconds.");
-    auto begin=[](const char* name) { Save(); phase=name; capture=true; };
+    auto begin=[](const char* name) { Save(); phase=name; capture=true; armed=tick; sampled.erase(name); };
     if(ImGui::Button("Stationary")) begin("stationary");
     if(ImGui::Button("Running / traversal")) begin("movement");
     if(ImGui::Button("NPC movement, fixed camera")) begin("object_motion");
@@ -195,7 +244,7 @@ void Overlay(effect_runtime*) {
     if(ImGui::Button("Film grain off (if available)")) begin("grain_off");
     if(ImGui::Button("Film grain on")) begin("grain_on");
     if(ImGui::Button("Stop and save")) { Save(); capture=false; }
-    ImGui::TextUnformatted("Output: %LOCALAPPDATA%\\WildlandsShaderProbe-v0.1\\<game executable>");
+    ImGui::TextUnformatted("Output: %LOCALAPPDATA%\\WildlandsShaderProbe-v0.2\\<game executable>");
 }
 }
 extern "C" __declspec(dllexport) const char* NAME="Wildlands DX11 Shader Probe";
@@ -208,7 +257,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_m
         const DWORD m=GetModuleFileNameW(nullptr,exe,32768);
         if(!n || n>=32768 || !m || m>=32768) throw std::runtime_error("path");
         if(_wcsicmp(fs::path(exe).filename().c_str(),L"GRW.exe")!=0) throw std::runtime_error("unsupported executable");
-        output=fs::path(local)/L"WildlandsShaderProbe-v0.1"/fs::path(exe).stem();
+        output=fs::path(local)/L"WildlandsShaderProbe-v0.2"/fs::path(exe).stem();
         fs::create_directories(output);
         if(!fs::exists(output/"phase_counts.csv")) {std::ofstream f(output/"phase_counts.csv"); f<<"phase,shader,bind_count\n";}
     } catch (...) { reshade::unregister_addon(addon,reshade_module); return false; }
@@ -223,9 +272,10 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_m
     reshade::register_event<Event::draw>(Draw);
     reshade::register_event<Event::draw_indexed>(DrawIndexed);
     reshade::register_event<Event::dispatch>(Dispatch);
+    reshade::register_event<Event::present>(Present);
     reshade::register_event<Event::draw_or_dispatch_indirect>(Indirect);
     reshade::register_overlay("Wildlands Shader Probe",Overlay);
-    reshade::log::message(reshade::log::level::info,"[AnvilProbe] v0.1 loaded. DX11 read-only capture enabled.");
+    reshade::log::message(reshade::log::level::info,"[AnvilProbe] v0.2 loaded. DX11 read-only capture enabled.");
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon, HMODULE reshade_module) {
@@ -233,6 +283,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon, HMODULE reshade
     reshade::unregister_event<Event::draw>(Draw);
     reshade::unregister_event<Event::draw_indexed>(DrawIndexed);
     reshade::unregister_event<Event::dispatch>(Dispatch);
+    reshade::unregister_event<Event::present>(Present);
     reshade::unregister_event<Event::draw_or_dispatch_indirect>(Indirect);
     reshade::unregister_event<Event::bind_pipeline>(BindPipeline);
     reshade::unregister_event<Event::destroy_pipeline>(DestroyPipeline);
