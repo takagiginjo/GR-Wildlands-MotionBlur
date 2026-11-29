@@ -9,3 +9,6 @@ Capture t5 of actual native pixel shader B7909055_4164 before the immediate draw
 
 ## Renderer v0.1 (experimental)
 Native PS B7909055 (4164 bytes) immediate direct draws only, RG16F t5 times 0.5 and optional sky reprojection using native PS CB5 slice. Depth t2. Native MRT resolve first, blur RT0 only, RT1 unchanged (assumed history; verify). RGB10 typed UAV store required. 32 centered taps, alpha unchanged, default rejection 0, live settings not persisted. Native zero velocity preserved; no synthetic camera fallback. TAA required. No sharpening/grain changes. Remove probe when testing. Offline solo only, no anti-cheat bypass. Compile/gameplay unverified.
+
+## v0.2 native camera shutter
+Replaces exact PS 00D4397A (1748 bytes), recorded in AA-off and TAA-on phases. Preserves t0 scene, t1 depth green, s10, b1[160].x, b2[39..42], b5[0,1,3], and depth-derived output alpha. New b13 settings. Native shutter multiplier optional, alpha protection adjustable (default 0), 32 centered jittered taps. No TAA output modifications, no object-vector integration yet. Keep stock MB on for pass scheduling; AA-off behavior and live draw coverage still need runtime verification. Build unverified.
