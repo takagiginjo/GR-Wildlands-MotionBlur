@@ -21,7 +21,8 @@ namespace {
 std::mutex mu;
 thread_local bool internal=false;
 std::unordered_set<uint64_t> targets;
-bool enabled=false,debug=false,sky=true;
+bool enabled=false,debug=false,sky=false;
+int diagnostic=0;
 int intensity=100,limit=300,rejection=0;
 unsigned matches=0,passes=0,skips=0;
 FILE* g_log=nullptr;
@@ -83,8 +84,8 @@ template<class T> bool draw(command_list* cmd,T issue){
  bool matrix=false;
  if(cb){D3D11_BUFFER_DESC b{};cb->GetDesc(&b);if(first*16u+304u<=b.ByteWidth&&(!count||count>=19)){
  D3D11_BOX box{first*16u,0,0,first*16u+304u,1,1};
- ctx->CopySubresourceRegion(mat.Get(),0,0,0,0,cb.Get(),0,&box);matrix=true;}}
- float params[8]={intensity*.01f,limit*.0001f,rejection*.01f,debug?1.f:0.f,matrix&&sky?1.f:0.f,matrix?1.f:0.f,0,0};
+ if(c1){c1->CopySubresourceRegion1(mat.Get(),0,0,0,0,cb.Get(),0,&box,0);matrix=true;}else if(first==0&&b.ByteWidth==304){ctx->CopyResource(mat.Get(),cb.Get());matrix=true;}}}
+ float params[8]={intensity*.01f,limit*.0001f,rejection*.01f,debug?1.f:0.f,matrix&&sky?1.f:0.f,matrix?1.f:0.f,float(diagnostic),0};
  D3D11_MAPPED_SUBRESOURCE m{};if(FAILED(ctx->Map(settings.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m))){internal=false;return skip("map");}memcpy(m.pData,params,sizeof(params));ctx->Unmap(settings.Get(),0);
  ID3D11ShaderResourceView* old_srv[3]{};ID3D11Buffer* old_cb[2]{};ID3D11SamplerState* old_sampler=nullptr;
  ctx->CSGetShaderResources(0,3,old_srv);ctx->CSGetConstantBuffers(0,2,old_cb);ctx->CSGetSamplers(0,1,&old_sampler);
@@ -102,18 +103,18 @@ template<class T> bool draw(command_list* cmd,T issue){
  ctx->CopyResource(tex.Get(),result.Get());
  UINT n=8;while(n&&!views[n-1])--n;ctx->OMSetRenderTargets(n,views,ds.Get());
  internal=false;
- if(++passes==1&&g_log){fprintf(g_log,"First blur %ux%u, matrix=%d, RT0 only\n",td.Width,td.Height,matrix);fflush(g_log);}
+ if(++passes==1||passes%300==0){if(g_log){fprintf(g_log,"passes=%u matches=%u skips=%u size=%ux%u matrix=%d intensity=%d limit=%d diagnostic=%d RT0 only\n",passes,matches,skips,td.Width,td.Height,matrix,intensity,limit,diagnostic);fflush(g_log);}}
  return true;
 }
 bool direct(command_list* c,uint32_t v,uint32_t n,uint32_t f,uint32_t i){if(v==~0u)return false;return draw(c,[&](ID3D11DeviceContext* x){x->DrawInstanced(v,n,f,i);});}
 bool indexed(command_list* c,uint32_t v,uint32_t n,uint32_t f,int32_t b,uint32_t i){return draw(c,[&](ID3D11DeviceContext* x){x->DrawIndexedInstanced(v,n,f,b,i);});}
-void overlay(effect_runtime*){std::scoped_lock l(mu);ImGui::Checkbox("Enabled",&enabled);ImGui::SliderInt("Motion blur intensity",&intensity,0,400,"%d%%");float length=limit*.01f;if(ImGui::SliderFloat("Maximum blur length",&length,.25f,12.f,"%.2f%%"))limit=int(length*100+.5f);ImGui::SliderInt("Motion rejection",&rejection,0,100,"%d%%");ImGui::Checkbox("Sky camera reprojection",&sky);ImGui::Checkbox("Show motion (debug)",&debug);ImGui::Text("Temporal matches: %u | blur passes: %u | skips: %u",matches,passes,skips);}
+void overlay(effect_runtime*){std::scoped_lock l(mu);ImGui::Checkbox("Enabled",&enabled);ImGui::SliderInt("Motion blur intensity",&intensity,0,400,"%d%%");float length=limit*.01f;if(ImGui::SliderFloat("Maximum blur length",&length,.25f,12.f,"%.2f%%"))limit=int(length*100+.5f);ImGui::SliderInt("Motion rejection",&rejection,0,100,"%d%%");ImGui::Checkbox("Sky camera reprojection",&sky);ImGui::Checkbox("Show motion (debug)",&debug);ImGui::Combo("Output diagnostic",&diagnostic,"Normal\0Magenta RT0 proof\0Raw velocity\0Fixed horizontal blur\0");ImGui::Text("Temporal matches: %u | blur passes: %u | skips: %u",matches,passes,skips);}
 void device_destroy(device* d){if(internal)return;std::scoped_lock l(mu);if(owner.Get()==reinterpret_cast<ID3D11Device*>(d->get_native())){internal=true;reset();internal=false;}}
 }
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_module){
  wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);auto name=wcsrchr(exe,L'\\');if(_wcsicmp(name?name+1:exe,L"GRW.exe"))return false;
  if(!reshade::register_addon(addon,reshade_module))return false;
- g_log=fopen("WildlandsVectorMotionBlur.log","w");if(g_log){fprintf(g_log,"Wildlands v0.1 loaded\n");fflush(g_log);}
+ g_log=fopen("WildlandsVectorMotionBlur.log","w");if(g_log){fprintf(g_log,"Wildlands v0.1a loaded\n");fflush(g_log);}
  reshade::register_event<E::init_pipeline>(init);reshade::register_event<E::destroy_pipeline>(destroy);reshade::register_event<E::destroy_device>(device_destroy);reshade::register_event<E::draw>(direct);reshade::register_event<E::draw_indexed>(indexed);reshade::register_overlay("Vector Motion Blur",overlay);return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
