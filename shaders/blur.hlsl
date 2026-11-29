@@ -2,15 +2,13 @@
 // Preserve original inputs, constant-buffer offsets, depth channel and output alpha.
 Texture2D<float4> Scene:register(t0);
 Texture2D<float4> Depth:register(t1);
+Texture2D<float2> ObjectMotion:register(t12);
 SamplerState NativeSampler:register(s10);
 cbuffer Global:register(b1){float4 G[161];};
 cbuffer Camera:register(b2){float4 C[43];};
 cbuffer Previous:register(b5){float4 P[9];};
-cbuffer Settings:register(b13){float Strength,Limit,Protection,Debug;float NativeScale,Unused0,Unused1,Unused2;};
-float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
- float d=Depth.SampleLevel(NativeSampler,float2(uv.x*G[160].x,uv.y),0).y;
- float alpha=saturate((d-.0001)*1111.111084);
- float4 center=Scene.SampleLevel(NativeSampler,uv,0);
+cbuffer Settings:register(b13){float Strength,Limit,Protection,Debug;float NativeScale,HasObject,Mode,ObjectGain;float ViewMode,YSign,TranslationGain,Unused;};
+float2 cameraAt(float2 uv,float d){
  float4 clip=float4(uv*float2(2,-2)+float2(-1,1),d,1);
  float denom=dot(clip,C[42]);
  float2 motion=0;
@@ -22,10 +20,31 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
    if(all(isfinite(prev)))motion=prev-uv;
   }
  }
- if(NativeScale>.5)motion*=P[8].y;
- if(Debug>.5)return float4(saturate(.5+motion*16),saturate(length(motion)*16),alpha);
- float2 delta=motion*Strength*(1-Protection*(center.a>.5?1:0));
+ return motion;
+}
+float4 visualize(float2 v,float a){return float4(saturate(.5+v*16),saturate(length(v)*16),a);}
+float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
+ float d=Depth.SampleLevel(NativeSampler,float2(uv.x*G[160].x,uv.y),0).y;
+ float alpha=saturate((d-.0001)*1111.111084);
+ float4 center=Scene.SampleLevel(NativeSampler,uv,0);
  uint w,h;Scene.GetDimensions(w,h);float2 size=float2(w,h);
+ float2 cam=cameraAt(uv,d);
+ if(TranslationGain>1 && d>0){float2 farMotion=cameraAt(uv,0);cam=farMotion+(cam-farMotion)*TranslationGain;}
+ float2 obj=0;
+ if(HasObject>.5){obj=ObjectMotion.Load(int3(clamp(int2(uv*size),int2(0,0),int2(w,h)-1),0))*.5*float2(1,YSign)*ObjectGain;if(!all(isfinite(obj)))obj=0;}
+ bool moving=length(obj*size)>.1;
+ bool actor=center.a>.5;
+ float2 motion=cam;
+ // Native vectors treated as total screen displacement, not added to camera.
+ // Alpha mode uses zero actor vectors too: a stationary screen-space actor should stay sharp.
+ if(HasObject>.5){if(Mode>.5&&Mode<1.5&&actor)motion=obj;else if(Mode>1.5&&Mode<2.5&&moving)motion=obj;else if(Mode>2.5)motion=obj;}
+ if(ViewMode>.5&&ViewMode<1.5)return visualize(cam,alpha);
+ if(ViewMode>1.5&&ViewMode<2.5)return visualize(obj,alpha);
+ if(ViewMode>2.5&&ViewMode<3.5)return visualize(motion,alpha);
+ if(ViewMode>3.5&&ViewMode<4.5)return float4(center.aaa,alpha);
+ if(ViewMode>4.5)return float4(HasObject>.5?float3(0,1,0):float3(1,0,0),alpha);
+ if(NativeScale>.5)motion*=P[8].y;
+ float2 delta=motion*Strength*(1-Protection*(actor?1:0));
  float len=length(delta*size);delta*=min(1,Limit*h/max(len,1e-6));
  if(length(delta*size)<.5)return float4(center.rgb,alpha);
  float3 sum=center.rgb;float weightSum=1;

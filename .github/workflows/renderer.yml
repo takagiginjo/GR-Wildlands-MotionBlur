@@ -27,6 +27,6 @@ jobs:
           if ($LASTEXITCODE) { throw 'Compilation failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: Wildlands-VectorMotionBlur-v0.2-Native
+          name: Wildlands-VectorMotionBlur-v0.3-Hybrid
           path: WildlandsVectorMotionBlur.addon64
           if-no-files-found: error
