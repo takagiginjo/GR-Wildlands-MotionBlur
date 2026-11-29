@@ -7,7 +7,7 @@ SamplerState NativeSampler:register(s10);
 cbuffer Global:register(b1){float4 G[161];};
 cbuffer Camera:register(b2){float4 C[43];};
 cbuffer Previous:register(b5){float4 P[9];};
-cbuffer Settings:register(b13){float Strength,Limit,Protection,Debug;float NativeScale,HasObject,Mode,ObjectGain;float ViewMode,YSign,TranslationGain,Unused;float Edge,DepthMode,Unused2,Unused3;};
+cbuffer Settings:register(b13){float Strength,Limit,Protection,Debug;float NativeScale,HasObject,Mode,ObjectGain;float ViewMode,YSign,TranslationGain,Unused;float Edge,DepthMode,Unused2,Unused3;float MotionReject,ThinRecovery,ZeroFallback,Reserved;};
 float2 cameraAt(float2 uv,float d){
  float4 clip=float4(uv*float2(2,-2)+float2(-1,1),d,1);
  float denom=dot(clip,C[42]);
@@ -24,27 +24,42 @@ float2 cameraAt(float2 uv,float d){
 }
 float4 visualize(float2 v,float a){return float4(saturate(.5+v*16),saturate(length(v)*16),a);}
 float depthAt(float2 uv){float4 raw=Depth.SampleLevel(NativeSampler,float2(uv.x*G[160].x,uv.y),0);return DepthMode>.5?raw.y:raw.x;}
+float2 nativeAt(float2 uv,float2 size){
+ if(HasObject<.5)return 0;
+ float2 v=ObjectMotion.Load(int3(clamp(int2(uv*size),int2(0,0),int2(size)-1),0))*.5*float2(1,YSign)*ObjectGain;
+ return all(isfinite(v))?v:float2(0,0);
+}
+float2 selectedAt(float2 uv,float d,float a,float2 size,out float2 cam,out float2 obj){
+ cam=cameraAt(uv,d);
+ if(TranslationGain>1 && d>0){float2 farMotion=cameraAt(uv,0);cam=farMotion+(cam-farMotion)*TranslationGain;}
+ obj=nativeAt(uv,size);
+ float mag=length(obj*size);
+ float2 motion=cam;
+ if(HasObject>.5){
+  if(Mode>.5&&Mode<1.5&&a>.5){
+   // Weak native motion may be genuinely stationary or missing.
+   float weak=1-smoothstep(.10,.75,mag);
+   motion=lerp(obj,cam,ZeroFallback*weak);
+  }else if(Mode>1.5&&Mode<2.5&&mag>.1)motion=obj;
+  else if(Mode>2.5)motion=obj;
+ }
+ return motion;
+}
 float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
  float d=depthAt(uv);
  float alpha=saturate((d-.0001)*1111.111084);
  float4 center=Scene.SampleLevel(NativeSampler,uv,0);
  uint w,h;Scene.GetDimensions(w,h);float2 size=float2(w,h);
- float2 cam=cameraAt(uv,d);
- if(TranslationGain>1 && d>0){float2 farMotion=cameraAt(uv,0);cam=farMotion+(cam-farMotion)*TranslationGain;}
- float2 obj=0;
- if(HasObject>.5){obj=ObjectMotion.Load(int3(clamp(int2(uv*size),int2(0,0),int2(w,h)-1),0))*.5*float2(1,YSign)*ObjectGain;if(!all(isfinite(obj)))obj=0;}
- bool moving=length(obj*size)>.1;
+ float2 cam,obj;
+ float2 motion=selectedAt(uv,d,center.a,size,cam,obj);
  bool actor=center.a>.5;
- float2 motion=cam;
- // Native vectors treated as total screen displacement, not added to camera.
- // Alpha mode uses zero actor vectors too: a stationary screen-space actor should stay sharp.
- if(HasObject>.5){if(Mode>.5&&Mode<1.5&&actor)motion=obj;else if(Mode>1.5&&Mode<2.5&&moving)motion=obj;else if(Mode>2.5)motion=obj;}
  if(ViewMode>.5&&ViewMode<1.5)return visualize(cam,alpha);
  if(ViewMode>1.5&&ViewMode<2.5)return visualize(obj,alpha);
  if(ViewMode>2.5&&ViewMode<3.5)return visualize(motion,alpha);
  if(ViewMode>3.5&&ViewMode<4.5)return float4(center.aaa,alpha);
  if(ViewMode>5.5)return float4(saturate(log2(1+max(0,d)*1024)/10).xxx,alpha);
  if(ViewMode>4.5)return float4(HasObject>.5?float3(0,1,0):float3(1,0,0),alpha);
+ float2 unscaledMotion=motion;
  if(NativeScale>.5)motion*=P[8].y;
  float2 delta=motion*Strength*(1-Protection*(actor?1:0));
  float len=length(delta*size);delta*=min(1,Limit*h/max(len,1e-6));
@@ -57,7 +72,25 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
   if(any(q<0)||any(q>1))continue;
   float4 tap=Scene.SampleLevel(NativeSampler,q,0);
   float weight=lerp(1,saturate(1-tap.a),Protection);
-  if(Edge>0){float boundary=abs(tap.a-center.a);float dz=abs(depthAt(q)-d)/max(.0001,max(abs(depthAt(q)),abs(d)));float reject=max(smoothstep(.15,.8,boundary),smoothstep(.08,.5,dz));weight*=lerp(1,max(.025,(1-reject)*(1-reject)),Edge);}
+  if(Edge>0||MotionReject>0){
+   float tz=depthAt(q);
+   float boundary=smoothstep(.15,.8,abs(tap.a-center.a));
+   float dz=abs(tz-d)/max(.0001,max(abs(tz),abs(d)));
+   float depthEdge=smoothstep(.10,.65,dz);
+   float2 tc,to;
+   float2 tm=selectedAt(q,tz,tap.a,size,tc,to);
+   float mismatch=length((tm-unscaledMotion)*size)/max(1,max(length(tm*size),length(unscaledMotion*size)));
+   float mvEdge=smoothstep(.3,1.0,mismatch);
+   // Relax depth rejection for compatible non-actor geometry.
+   float compatible=1-smoothstep(.15,.5,mismatch);
+   float recover=ThinRecovery*compatible*(1-boundary);
+   if(actor||tap.a>.5)recover=0;
+   float surfaceEdge=max(boundary,depthEdge*(1-.75*recover));
+   float reject=max(Edge*surfaceEdge,MotionReject*mvEdge);
+   weight*=max(.05,(1-reject)*(1-reject));
+   float t=(i+jitter)/32-.5;
+   weight*=lerp(1,.65+.35*cos(3.14159265*t),reject);
+  }
   sum+=tap.rgb*weight;weightSum+=weight;
  }
  return float4(sum/weightSum,alpha);
