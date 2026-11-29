@@ -7,7 +7,7 @@ SamplerState NativeSampler:register(s10);
 cbuffer Global:register(b1){float4 G[161];};
 cbuffer Camera:register(b2){float4 C[43];};
 cbuffer Previous:register(b5){float4 P[9];};
-cbuffer Settings:register(b13){float Strength,Limit,Protection,Debug;float NativeScale,HasObject,Mode,ObjectGain;float ViewMode,YSign,TranslationGain,Unused;float Edge,DepthMode,Unused2,Unused3;float MotionReject,ThinRecovery,ZeroFallback,Reserved;};
+cbuffer Settings:register(b13){float Strength,Limit,Protection,Debug;float NativeScale,HasObject,Mode,ObjectGain;float ViewMode,YSign,TranslationGain,Unused;float Edge,DepthMode,Unused2,Unused3;float MotionReject,ThinRecovery,ZeroFallback,Foliage;};
 float2 cameraAt(float2 uv,float d){
  float4 clip=float4(uv*float2(2,-2)+float2(-1,1),d,1);
  float denom=dot(clip,C[42]);
@@ -59,6 +59,19 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
  if(ViewMode>3.5&&ViewMode<4.5)return float4(center.aaa,alpha);
  if(ViewMode>5.5)return float4(saturate(log2(1+max(0,d)*1024)/10).xxx,alpha);
  if(ViewMode>4.5)return float4(HasObject>.5?float3(0,1,0):float3(1,0,0),alpha);
+ // Detect thin world geometry by local depth discontinuities, not a material ID.
+ // Opposite neighbours distinguish narrow silhouettes from a single broad edge.
+ float thin=0;
+ if(Foliage>0 && !actor){
+  float2 px=1/size;
+  float dl=depthAt(saturate(uv-float2(px.x,0)));
+  float dr=depthAt(saturate(uv+float2(px.x,0)));
+  float du=depthAt(saturate(uv-float2(0,px.y)));
+  float db=depthAt(saturate(uv+float2(0,px.y)));
+  float4 gaps=abs(float4(dl,dr,du,db)-d)/max(.0001,max(abs(float4(dl,dr,du,db)),abs(d)));
+  float4 e=smoothstep(.12,.65,gaps);
+  thin=max(min(e.x,e.y),min(e.z,e.w));
+ }
  float2 unscaledMotion=motion;
  if(NativeScale>.5)motion*=P[8].y;
  float2 delta=motion*Strength*(1-Protection*(actor?1:0));
@@ -83,13 +96,22 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
    float mvEdge=smoothstep(.3,1.0,mismatch);
    // Relax depth rejection for compatible non-actor geometry.
    float compatible=1-smoothstep(.15,.5,mismatch);
-   float recover=ThinRecovery*compatible*(1-boundary);
+   float recover=ThinRecovery*compatible*(1-boundary)*(1-Foliage*thin);
    if(actor||tap.a>.5)recover=0;
    float surfaceEdge=max(boundary,depthEdge*(1-.75*recover));
    float reject=max(Edge*surfaceEdge,MotionReject*mvEdge);
    weight*=max(.05,(1-reject)*(1-reject));
    float t=(i+jitter)/32-.5;
    weight*=lerp(1,.65+.35*cos(3.14159265*t),reject);
+   // Local refinement: favour same-depth samples and reduce bilinear
+   // foreground/background mixing only at detected thin silhouettes.
+   float refine=Foliage*thin*(1-boundary)*depthEdge;
+   if(!actor&&tap.a<=.5&&refine>0){
+    int2 pixel=clamp(int2(q*size),int2(0,0),int2(size)-1);
+    float4 nearest=Scene.Load(int3(pixel,0));
+    tap.rgb=lerp(tap.rgb,nearest.rgb,refine);
+    weight*=lerp(1,.35,refine);
+   }
   }
   sum+=tap.rgb*weight;weightSum+=weight;
  }
