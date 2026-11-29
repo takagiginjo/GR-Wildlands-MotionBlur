@@ -1,0 +1,7 @@
+/src/blur.h
+*.obj
+*.lib
+*.exp
+*.addon64
+*.log
+/build/

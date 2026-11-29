@@ -1,26 +1,48 @@
-# Ghost Recon Wildlands — Vector Motion Blur research
+# Ghost Recon Wildlands — Vector Motion Blur
 
-Initial DX11 diagnostic probe. Dumps DXBC and disassembly, records shader bind counts and native resource binding signatures by phase. No shader replacement or motion modification. Based on the Unity/Syndicate probe infrastructure, not a presumed identical shader ABI. ReShade 6.8 full add-on support. Use offline solo only, with no protected multiplayer session; do not bypass anti-cheat. If add-on loading is blocked, stop.
+A native Direct3D 11 ReShade add-on that replaces Wildlands' camera motion blur with a centered 32-sample shutter, combining depth-based camera reprojection with the game's available geometry motion vectors.
 
-Install WildlandsShaderProbe.addon64 alongside GRW.exe. Open Wildlands Shader Probe overlay. Choose phases with corresponding in-game settings, close overlay, play briefly. Stop and save; exit. Zip %LOCALAPPDATA%\\WildlandsShaderProbe-v0.1\\GRW. If sharpening/grain toggles are absent, skip those comparisons. Shader dumps may be large; capture signatures are bounded. Compilation and runtime unverified. No assumption of identical engine versions or native object vectors.
+## Features
 
-## v0.2 targeted RG16F diagnostic
-Capture t5 of actual native pixel shader B7909055_4164 before the immediate draw, once per armed phase after 60 presents. Query-gated raw half-float XY readback. The shader multiplies XY by 0.5 and uses it in reprojection; candidate semantic coverage still unknown. Original archive shows geometry passes with RT5 bound but many do not declare o5, so binding alone does not establish a writer. Output %LOCALAPPDATA%\\WildlandsShaderProbe-v0.2\\GRW. No rendering modifications. Build/runtime unverified.
+- Camera rotation and translation blur, including running and driving.
+- Hybrid native RG16F object motion, with a limited camera fallback for weak vectors.
+- Live intensity and maximum blur length, plus advanced motion/depth rejection and foliage controls.
+- Native HUD and temporal history left untouched.
+- Settings saved to ReShade.ini.
 
-## Renderer v0.1 (experimental)
-Native PS B7909055 (4164 bytes) immediate direct draws only, RG16F t5 times 0.5 and optional sky reprojection using native PS CB5 slice. Depth t2. Native MRT resolve first, blur RT0 only, RT1 unchanged (assumed history; verify). RGB10 typed UAV store required. 32 centered taps, alpha unchanged, default rejection 0, live settings not persisted. Native zero velocity preserved; no synthetic camera fallback. TAA required. No sharpening/grain changes. Remove probe when testing. Offline solo only, no anti-cheat bypass. Compile/gameplay unverified.
+## Installation
 
-## v0.2 native camera shutter
-Replaces exact PS 00D4397A (1748 bytes), recorded in AA-off and TAA-on phases. Preserves t0 scene, t1 depth green, s10, b1[160].x, b2[39..42], b5[0,1,3], and depth-derived output alpha. New b13 settings. Native shutter multiplier optional, alpha protection adjustable (default 0), 32 centered jittered taps. No TAA output modifications, no object-vector integration yet. Keep stock MB on for pass scheduling; AA-off behavior and live draw coverage still need runtime verification. Build unverified.
+1. Install ReShade 6.8 with full add-on support for the DX11 game.
+2. Download the **Wildlands-VectorMotionBlur-v1.0** artifact from [Actions](https://github.com/takagiginjo/GR-Wildlands-MotionBlur/actions).
+3. Extract WildlandsVectorMotionBlur.addon64 beside GRW.exe. Remove old versions and the shader probe.
+4. Enable the game's own motion blur so the native pass is scheduled. Keep temporal AA enabled if available for hybrid vectors.
+5. Open the Vector Motion Blur overlay.
 
-## v0.3 hybrid experiment
-Same native camera shader replacement. Captures the RG16F t5 SRV at the known temporal consumer on the immediate context; only uses it if observed earlier in the same present interval, same device and dimensions. No history output modification. Alpha-region mode chooses native total displacement (including zeros) for alpha>0.5; nonzero mode tests the alternative. Camera-only mode retains v0.2 with translation boost 100%. Translation boost extrapolates the difference from depth-zero reprojection, an unverified depth convention, not a corrected camera matrix. Native vectors assumed total UV displacement after 0.5 scaling; sign/coverage unverified. TAA off or later consumer order may leave native motion unavailable; fallback camera only. No sharpening changes. Build/runtime unverified.
+Use offline solo only. Do not bypass anti-cheat; if loading is blocked, stop.
 
-## v0.4
-Corrected DXBC destination-mask swizzle: t1.yzxw written to r0.z selects source x, not y. Red depth default; green comparison retained. Private RG16F snapshot at temporal consumer prevents later resource reuse from changing sampled motion. Optional alpha/depth boundary rejection (50% default). Depth debug. Native geometry semantics and TAA-off capture remain unverified. Build/runtime unverified.
+## Defaults
 
-## v0.5 sampling quality
-Preserves v0.4 red-depth camera reconstruction, private RG16F capture and 32 centered taps. New live controls: Motion rejection (30%), Thin geometry recovery (60%), Zero-vector camera fallback (35%). Edge protection defaults 35%. Rejection compares selected motion at each tap, depth and alpha; thin recovery only relaxes depth rejection on matching non-actor motion. Weak object vectors receive a limited camera contribution in alpha-region mode; zero cannot distinguish genuinely stationary actors from missing data, so set fallback to 0 for old selection. All new sliders are live, not persisted. At edge 0, rejection 0 and fallback 0 the v0.4 unweighted sampling path is retained. More per-tap arithmetic and texture loads may increase GPU cost. Does not discover new geometry writers or implement AA-independent object capture. Compile and gameplay unverified.
+| Control | Default |
+|---|---:|
+| Motion blur intensity | 100% |
+| Maximum blur length | 3% of screen height |
+| Object motion scale | 100% |
+| Motion edge protection | 35% |
+| Motion rejection | 30% |
+| Thin geometry recovery | 60% |
+| Foliage edge refinement | 65% |
+| Zero-vector camera fallback | 35% |
 
-## v0.6 foliage refinement
-Retains v0.5 camera/object selection and all defaults. New Foliage edge refinement slider (65%): detects opposite-neighbor depth discontinuities on non-actor geometry, reduces thin recovery on narrow silhouettes, weights cross-depth samples less and blends toward point color at such taps. This is a screen-space thin-geometry heuristic, not a foliage material identifier or removal of a confirmed native blur pass. Zero restores v0.5 sampling. Additional depth reads may cost performance. Original capture shows native temporal color blending, but does not establish an earlier foliage-specific blur pass. Compile/gameplay unverified.
+The camera path falls back automatically when the same-frame temporal vector input is unavailable. Native object vector coverage is not universal. The foliage refinement is a depth-based heuristic, not a material-specific filter.
+
+## Compatibility
+
+This add-on does not modify sharpening, film grain, or implement DLSS. A separate DLSS mod was reported to work well with the tested renderer and resolve sharpening; its compatibility depends on the particular version and configuration. The v1.0 final cleanup and small silhouette adjustment require final build and gameplay validation.
+
+## Build
+
+Use the Windows GitHub Actions workflow, which compiles HLSL with FXC and the add-on with MSVC using ReShade 6.8. The diagnostic source and workflow are retained in the archived v0.6 branch, not main.
+
+## Development
+
+Based on iterative in-game testing, shader analysis and AI-assisted implementation. v0.6 is archived as `known-good/hybrid-v0.6-foliage`. v1.0 preserves the red-depth reconstruction and hybrid selection, tidies the overlay and adds a small cross-depth silhouette refinement.

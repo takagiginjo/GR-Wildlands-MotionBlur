@@ -105,7 +105,10 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
    weight*=lerp(1,.65+.35*cos(3.14159265*t),reject);
    // Local refinement: favour same-depth samples and reduce bilinear
    // foreground/background mixing only at detected thin silhouettes.
-   float refine=Foliage*thin*(1-boundary)*depthEdge;
+   // Mild protection for broader tree silhouettes, in addition to narrow leaves.
+   // Only cross-depth, non-actor taps are affected. Foliage=0 disables it.
+   float silhouette=.18*smoothstep(.25,.8,dz);
+   float refine=Foliage*max(thin,silhouette)*(1-boundary)*depthEdge;
    if(!actor&&tap.a<=.5&&refine>0){
     int2 pixel=clamp(int2(q*size),int2(0,0),int2(size)-1);
     float4 nearest=Scene.Load(int3(pixel,0));

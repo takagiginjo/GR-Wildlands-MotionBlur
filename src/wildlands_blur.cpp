@@ -14,7 +14,7 @@ using Microsoft::WRL::ComPtr;
 using namespace reshade::api;
 using E=reshade::addon_event;
 extern "C" __declspec(dllexport) const char* NAME="Wildlands Vector Motion Blur";
-extern "C" __declspec(dllexport) const char* DESCRIPTION="Native camera shutter replacement";
+extern "C" __declspec(dllexport) const char* DESCRIPTION="32-sample hybrid camera and object motion blur for Ghost Recon Wildlands";
 namespace {
 std::mutex mu;
 thread_local bool internal=false;
@@ -23,16 +23,19 @@ ComPtr<ID3D11ShaderResourceView> velocity;
 ComPtr<ID3D11Texture2D> velocity_copy;
 ComPtr<ID3D11ShaderResourceView> velocity_copy_srv;
 ComPtr<ID3D11Device> copy_device;
-int edge=35,depth_mode=0;
+int edge=35;
+constexpr int depth_mode=0;
 int motion_rejection=30,thin_recovery=60,zero_fallback=35;
 int foliage=65;
 unsigned copy_fail=0;
 ComPtr<ID3D11Device> velocity_device;
 unsigned frame=0,velocity_frame=~0u,captures=0,hybrid_passes=0,missing=0;
-int mode=1,view_mode=0,object_gain=100,translation_gain=100;
-bool invert_y=false;
-bool enabled=true,debug=false,native_scale=false;
-int intensity=100,limit=300,protection=0;
+constexpr int mode=1,view_mode=0,translation_gain=100;
+constexpr bool invert_y=false,debug=false,native_scale=false;
+int object_gain=100;
+bool enabled=true;
+int intensity=100,limit=300;
+constexpr int protection=0;
 unsigned matches=0,passes=0,skips=0;
 FILE* g_log=nullptr;
 ComPtr<ID3D11Device> owner;
@@ -97,13 +100,40 @@ template<class T> bool draw(command_list* cmd,T issue){
 bool direct(command_list* c,uint32_t v,uint32_t n,uint32_t f,uint32_t i){if(v==~0u)return false;return draw(c,[&](ID3D11DeviceContext* x){x->DrawInstanced(v,n,f,i);});}
 bool indexed(command_list* c,uint32_t v,uint32_t n,uint32_t f,int32_t b,uint32_t i){return draw(c,[&](ID3D11DeviceContext* x){x->DrawIndexedInstanced(v,n,f,b,i);});}
 void present(effect_runtime*){std::scoped_lock l(mu);++frame;velocity.Reset();velocity_device.Reset();velocity_frame=~0u;}
-void overlay(effect_runtime*){std::scoped_lock l(mu);ImGui::Checkbox("Enabled",&enabled);ImGui::SliderInt("Motion blur intensity",&intensity,0,400,"%d%%");float length=limit*.01f;if(ImGui::SliderFloat("Maximum blur length",&length,.25f,12.f,"%.2f%%"))limit=int(length*100+.5f);ImGui::SliderInt("Native alpha protection",&protection,0,100,"%d%%");ImGui::Checkbox("Use native shutter multiplier",&native_scale);ImGui::Combo("Motion source",&mode,"Camera only (v0.2)\0Hybrid: alpha regions\0Hybrid: nonzero vectors\0Native vectors only\0");ImGui::SliderInt("Object motion scale",&object_gain,0,400,"%d%%");ImGui::SliderInt("Camera translation boost (experimental)",&translation_gain,100,400,"%d%%");ImGui::Checkbox("Invert native vector Y",&invert_y);ImGui::SliderInt("Motion edge protection",&edge,0,100,"%d%%");ImGui::SliderInt("Motion rejection",&motion_rejection,0,100,"%d%%");ImGui::SliderInt("Thin geometry recovery",&thin_recovery,0,100,"%d%%");ImGui::SliderInt("Foliage edge refinement",&foliage,0,100,"%d%%");ImGui::SliderInt("Zero-vector camera fallback",&zero_fallback,0,100,"%d%%");ImGui::Combo("Depth channel",&depth_mode,"Red (native)\0Green (v0.3 comparison)\0");ImGui::Combo("Diagnostic",&view_mode,"Normal\0Camera vectors\0Native vectors\0Selected vectors\0Alpha hint\0Vector availability\0Depth visualization\0");ImGui::Text("Copy failures: %u",copy_fail);ImGui::Text("Vector captures: %u | hybrid passes: %u | missing: %u",captures,hybrid_passes,missing);ImGui::Text("Native matches: %u | replacements: %u | skips: %u",matches,passes,skips);}
+// Live controls are saved in ReShade.ini; defaults match the tested hybrid.
+constexpr const char* section="WildlandsVectorMotionBlur";
+void load_settings(){
+ int on=1;
+ reshade::get_config_value(nullptr,section,"Enabled",on);enabled=on!=0;
+ auto load=[](const char* key,int& value,int lo,int hi){reshade::get_config_value(nullptr,section,key,value);value=value<lo?lo:(value>hi?hi:value);};
+ load("Intensity",intensity,0,400);load("MaximumBlurLength",limit,25,1200);
+ load("ObjectMotionScale",object_gain,0,400);load("MotionEdgeProtection",edge,0,100);
+ load("MotionRejection",motion_rejection,0,100);load("ThinGeometryRecovery",thin_recovery,0,100);
+ load("FoliageEdgeRefinement",foliage,0,100);load("ZeroVectorFallback",zero_fallback,0,100);
+}
+void overlay(effect_runtime*){
+ std::scoped_lock l(mu);
+ if(ImGui::Checkbox("Enabled",&enabled))reshade::set_config_value(nullptr,section,"Enabled",enabled?1:0);
+ auto slider=[](const char* label,const char* key,int& value,int hi){if(ImGui::SliderInt(label,&value,0,hi,"%d%%"))reshade::set_config_value(nullptr,section,key,value);};
+ slider("Motion blur intensity","Intensity",intensity,400);
+ float length=limit*.01f;
+ if(ImGui::SliderFloat("Maximum blur length",&length,.25f,12.f,"%.2f%%")){limit=int(length*100+.5f);reshade::set_config_value(nullptr,section,"MaximumBlurLength",limit);}
+ if(ImGui::CollapsingHeader("Advanced quality controls")){
+  slider("Object motion scale","ObjectMotionScale",object_gain,400);
+  slider("Motion edge protection","MotionEdgeProtection",edge,100);
+  slider("Motion rejection","MotionRejection",motion_rejection,100);
+  slider("Thin geometry recovery","ThinGeometryRecovery",thin_recovery,100);
+  slider("Foliage edge refinement","FoliageEdgeRefinement",foliage,100);
+  slider("Zero-vector camera fallback","ZeroVectorFallback",zero_fallback,100);
+ }
+}
 void device_destroy(device* d){if(internal)return;std::scoped_lock l(mu);if(owner.Get()==reinterpret_cast<ID3D11Device*>(d->get_native())){internal=true;velocity.Reset();velocity_device.Reset();velocity_copy_srv.Reset();velocity_copy.Reset();copy_device.Reset();reset();internal=false;}}
 }
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_module){
  wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);auto name=wcsrchr(exe,L'\\');if(_wcsicmp(name?name+1:exe,L"GRW.exe"))return false;
  if(!reshade::register_addon(addon,reshade_module))return false;
- g_log=fopen("WildlandsVectorMotionBlur.log","w");if(g_log){fprintf(g_log,"Wildlands v0.6 foliage refinement\n");fflush(g_log);}
+ g_log=fopen("WildlandsVectorMotionBlur.log","w");if(g_log){fprintf(g_log,"Wildlands Vector Motion Blur v1.0\n");fflush(g_log);}
+ load_settings();
  reshade::register_event<E::init_pipeline>(init);reshade::register_event<E::destroy_pipeline>(destroy);reshade::register_event<E::destroy_device>(device_destroy);reshade::register_event<E::draw>(direct);reshade::register_event<E::draw_indexed>(indexed);reshade::register_event<E::reshade_present>(present);reshade::register_overlay("Vector Motion Blur",overlay);return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
