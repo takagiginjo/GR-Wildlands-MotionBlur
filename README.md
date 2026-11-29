@@ -6,3 +6,6 @@ Install WildlandsShaderProbe.addon64 alongside GRW.exe. Open Wildlands Shader Pr
 
 ## v0.2 targeted RG16F diagnostic
 Capture t5 of actual native pixel shader B7909055_4164 before the immediate draw, once per armed phase after 60 presents. Query-gated raw half-float XY readback. The shader multiplies XY by 0.5 and uses it in reprojection; candidate semantic coverage still unknown. Original archive shows geometry passes with RT5 bound but many do not declare o5, so binding alone does not establish a writer. Output %LOCALAPPDATA%\\WildlandsShaderProbe-v0.2\\GRW. No rendering modifications. Build/runtime unverified.
+
+## Renderer v0.1 (experimental)
+Native PS B7909055 (4164 bytes) immediate direct draws only, RG16F t5 times 0.5 and optional sky reprojection using native PS CB5 slice. Depth t2. Native MRT resolve first, blur RT0 only, RT1 unchanged (assumed history; verify). RGB10 typed UAV store required. 32 centered taps, alpha unchanged, default rejection 0, live settings not persisted. Native zero velocity preserved; no synthetic camera fallback. TAA required. No sharpening/grain changes. Remove probe when testing. Offline solo only, no anti-cheat bypass. Compile/gameplay unverified.
