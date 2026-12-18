@@ -2,7 +2,7 @@ name: Build Wildlands Vector Motion Blur
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, experiment/adaptive-vmb2]
 jobs:
   build:
     runs-on: windows-2022
