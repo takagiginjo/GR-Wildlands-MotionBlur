@@ -80,8 +80,9 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
  float3 sum=center.rgb;float weightSum=1;
  // Stable, spatial-only jitter to break up long streak bands.
  float jitter=frac(52.9829189*frac(dot(floor(pos.xy),float2(.06711056,.00583715))));
- [loop]for(int i=0;i<32;i++){
-  float2 q=uv+delta*((i+jitter)/32-.5);
+ [loop]for(int i=0;i<16;i++){
+  float shutterT=(i+jitter)/16-.5;
+  float2 q=uv+delta*shutterT;
   if(any(q<0)||any(q>1))continue;
   float4 tap=Scene.SampleLevel(NativeSampler,q,0);
   float weight=lerp(1,saturate(1-tap.a),Protection);
@@ -101,7 +102,7 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
    float surfaceEdge=max(boundary,depthEdge*(1-.75*recover));
    float reject=max(Edge*surfaceEdge,MotionReject*mvEdge);
    weight*=max(.05,(1-reject)*(1-reject));
-   float t=(i+jitter)/32-.5;
+   float t=shutterT;
    weight*=lerp(1,.65+.35*cos(3.14159265*t),reject);
    // Local refinement: favour same-depth samples and reduce bilinear
    // foreground/background mixing only at detected thin silhouettes.
@@ -116,6 +117,10 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target0{
     weight*=lerp(1,.35,refine);
    }
   }
+  float tzAdaptive=depthAt(q);float2 ac,ao;
+  float2 am=selectedAt(q,tzAdaptive,tap.a,size,ac,ao);
+  if(all(isfinite(am))&&all(isfinite(unscaledMotion))){float tol=1.5+.20*max(length(am*size),length(unscaledMotion*size));weight*=1-smoothstep(tol,3*tol,length((am-unscaledMotion)*size));}
+  weight*=1-.9*abs(shutterT);
   sum+=tap.rgb*weight;weightSum+=weight;
  }
  return float4(sum/weightSum,alpha);
